@@ -224,7 +224,7 @@ fn main() {
     }
 }
 
-fn open_target(opener: &str, target: &str) {
+fn open_target(opener: &str, target: &std::ffi::OsStr) {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let r = Command::new(opener)
@@ -303,7 +303,7 @@ fn render_offscreen(args: &Args) -> Result<(), String> {
             }
             "rclick" => {
                 if let Cmd::OpenAndQuit(t) = ui.click(*x, *y, ui::BTN_RIGHT, clock) {
-                    println!("would open: {t}");
+                    println!("would open: {}", t.display());
                 }
                 last = clock;
             }
@@ -312,7 +312,7 @@ fn render_offscreen(args: &Args) -> Result<(), String> {
                 for c in 0..clicks {
                     let at = clock + Duration::from_millis(c * 120);
                     match ui.click(*x, *y, BTN_LEFT, at) {
-                        Cmd::OpenAndQuit(t) => println!("would open: {t}"),
+                        Cmd::OpenAndQuit(t) => println!("would open: {}", t.display()),
                         Cmd::Quit => println!("would close"),
                         _ => {}
                     }
@@ -336,7 +336,7 @@ fn render_offscreen(args: &Args) -> Result<(), String> {
                     _ => Cmd::Nothing,
                 };
                 match cmd {
-                    Cmd::OpenAndQuit(t) => println!("would open: {t}"),
+                    Cmd::OpenAndQuit(t) => println!("would open: {}", t.display()),
                     Cmd::Quit => println!("would close"),
                     _ => {}
                 }
@@ -649,7 +649,7 @@ struct App {
     kb_exclusive: bool,
     dirty: bool,
     exit: bool,
-    open: Option<String>,
+    open: Option<std::ffi::OsString>,
     qh: QueueHandle<App>,
     conn: Connection,
 }

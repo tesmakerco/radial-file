@@ -126,6 +126,10 @@ fn load(cache_root: &Path, job: &Job) -> Thumb {
     if let Some(t) = from_cache(cache_root, job) {
         return t;
     }
+    // Reading a named pipe or a device could wait forever.
+    if !std::fs::metadata(&job.path).is_ok_and(|m| m.is_file()) {
+        return Thumb::None;
+    }
     match job.kind {
         Kind::Image => decode_image(&job.path, job.size_bytes, job.size.max_px()).unwrap_or(Thumb::None),
         Kind::Pdf => pdf_page(&job.path, job.size.max_px()).unwrap_or(Thumb::None),

@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use crate::places::{file_uri, percent_decode};
 use crate::scan::{kind_for, list_dir, Kind};
 use crate::search::{query, Index};
+use crate::text::Fonts;
 use crate::theme::Theme;
+use crate::thumbs::Thumbs;
+use crate::ui::{Cmd, Ui, BTN_LEFT, BTN_RIGHT};
 
 struct Tree(PathBuf);
 
@@ -78,6 +81,79 @@ fn search_ranks_and_skips() {
     assert_eq!(query(&indexed(&t.0, true), &t.0, "boat").total, 3);
     assert_eq!(query(&indexed(&t.0, false), &t.0, "plan old").total, 1);
     assert_eq!(query(&indexed(&t.0, false), &t.0, "  ").total, 0);
+    let r = query(&indexed(&t.0, false), &t.0, "loop");
+    assert_eq!((r.folders.len(), r.files.len()), (1, 0), "a linked folder is a folder");
+}
+
+fn app(root: &Path, w: f32, h: f32, now: Instant) -> Ui {
+    let fonts = std::sync::Arc::new(Fonts::load().unwrap());
+    let mut ui = Ui::new(fonts, Thumbs::new(std::sync::Arc::new(|| {})), root.to_path_buf(), false, 0.5, None);
+    ui.resize(w, h, now);
+    ui
+}
+
+/// Types into the search bar and waits for the whole index.
+fn search(ui: &mut Ui, text: &str, now: Instant) -> Instant {
+    ui.key_text(text, now);
+    let t = Instant::now();
+    while !ui.search.as_ref().unwrap().index.done() {
+        assert!(t.elapsed() < Duration::from_secs(10), "the index never finished");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let later = now + Duration::from_secs(2);
+    ui.tick(later);
+    later
+}
+
+#[test]
+fn double_click_goes_into_a_folder_once() {
+    let t = Tree::new("double", &["a/b/c.txt"]);
+    let now = Instant::now();
+    let mut ui = app(&t.0, 1600.0, 1000.0, now);
+    let at = now + Duration::from_secs(2);
+    let n = ui.layout.as_ref().unwrap().nodes.iter().find(|n| n.path == t.0.join("a")).unwrap();
+    let (x, y) = (n.x, n.y);
+    ui.click(x, y, BTN_LEFT, at);
+    assert_eq!(ui.root, t.0.join("a"));
+    assert!(matches!(ui.click(x, y, BTN_LEFT, at + Duration::from_millis(120)), Cmd::Nothing));
+    assert_eq!(ui.root, t.0.join("a"));
+}
+
+#[test]
+fn right_click_opens_a_folder_in_the_search_results() {
+    let t = Tree::new("right", &["a/boats/x.txt", "b/boat.txt"]);
+    let now = Instant::now();
+    let mut ui = app(&t.0, 1600.0, 1000.0, now);
+    let at = search(&mut ui, "boat", now);
+    ui.key_enter(at);
+    let want = t.0.join("a/boats").into_os_string();
+    let found = (0..125).flat_map(|y| (0..200).map(move |x| (x as f32 * 8.0, y as f32 * 8.0))).any(|(x, y)| matches!(ui.click(x, y, BTN_RIGHT, at), Cmd::OpenAndQuit(p) if p == want));
+    assert!(found);
+}
+
+#[test]
+fn names_that_are_not_utf8_open() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = Tree::new("bytes", &["a/x.txt"]);
+    let p = t.0.join("a").join(std::ffi::OsStr::from_bytes(b"odd\xff.txt"));
+    fs::write(&p, "x").unwrap();
+    let now = Instant::now();
+    let mut ui = app(&t.0, 1600.0, 1000.0, now);
+    let at = search(&mut ui, "odd", now);
+    assert!(matches!(ui.key_enter(at), Cmd::OpenAndQuit(o) if o == p));
+}
+
+#[test]
+fn arrow_keys_work_on_a_tiny_screen() {
+    let t = Tree::new("tiny", &["a/boat 1.txt", "a/boat 2.txt", "a/boat 3.txt"]);
+    let now = Instant::now();
+    let mut ui = app(&t.0, 400.0, 200.0, now);
+    let at = search(&mut ui, "boat", now);
+    ui.key_enter(at);
+    for d in [1, 1, 1, -1, -1] {
+        ui.key_nav(0, d);
+    }
+    assert_eq!(ui.search.as_ref().unwrap().sel, (1, 0));
 }
 
 #[test]

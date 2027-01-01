@@ -24,7 +24,7 @@ It's written in Rust and draws everything itself: no GPU and no toolkit.
 | double-click a file | open it and close the overlay |
 | click "N more" on a card | list every file, with size and date |
 | click a "+N" bubble | list the folders that did not fit |
-| right-click a folder bubble or a file | open the folder in your file manager |
+| right-click a folder or a file | open the folder in your file manager |
 | Esc | close a popup, else go back; close when you are where you started |
 | click empty space, or the X in the bar | close |
 | Backspace / Alt+Left, Alt+Up, Alt+Home | back, up, home |
@@ -86,7 +86,7 @@ excluded), from an index built in the background while you type.
 - Click a lit folder to search inside it with the same words.
 - Enter opens two boxes, Folders and Files, with up to 300 matches in each. Arrow keys
   choose, Tab switches box, Enter opens. If there is only one match, the first
-  Enter opens it.
+  Enter opens it, once the search has finished.
 - Esc closes the boxes, then clears the search.
 
 From Root it searches the whole computer (skipping `/proc`, `/sys`, `/dev`,
@@ -145,7 +145,7 @@ can be simulated too, and then it also stays off the screen:
 
 ![Searching](docs/search.png)
 
-`cargo test` checks listing, search, names and colours on small made-up folders.
+`cargo test` checks listing, search, clicks, names and colours on small made-up folders.
 The pictures here are drawn this way too, from made-up folders.
 
 ## Source map

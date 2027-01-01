@@ -82,7 +82,8 @@ impl Index {
                     continue;
                 }
                 let Ok(ft) = de.file_type() else { continue };
-                let is_dir = ft.is_dir();
+                let is_link = ft.is_symlink();
+                let is_dir = ft.is_dir() || (is_link && path_is_dir(&de));
                 let (mtime, size) = match de.metadata() {
                     Ok(m) => {
                         use std::os::unix::fs::MetadataExt;
@@ -99,7 +100,7 @@ impl Index {
                     top
                 };
                 // Symlinked folders are listed but not followed; build junk is not entered.
-                if is_dir && depth + 1 < MAX_DEPTH && !is_noise_dir(&name) {
+                if is_dir && !is_link && depth + 1 < MAX_DEPTH && !is_noise_dir(&name) {
                     queue.push_back((path.clone(), my_top, depth + 1));
                 }
                 batch.push(Item { path, lower: name.to_lowercase(), name, is_dir, mtime, size, top: my_top, depth: depth + 1 });
@@ -108,6 +109,10 @@ impl Index {
             self.items.lock().unwrap().append(&mut batch);
         }
     }
+}
+
+fn path_is_dir(de: &std::fs::DirEntry) -> bool {
+    std::fs::metadata(de.path()).is_ok_and(|m| m.is_dir())
 }
 
 #[derive(Clone)]

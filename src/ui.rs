@@ -1,6 +1,7 @@
 //! Toolkit-independent app state: navigation, hit testing, popups and
 //! animation timing. The Wayland side feeds it input and asks it to draw.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -103,17 +104,22 @@ pub enum Target {
 }
 
 impl Target {
-    fn file<'a>(&self, ui: &'a Ui) -> Option<&'a Entry> {
+    /// The file or folder a row stands for.
+    fn entry<'a>(&self, ui: &'a Ui) -> Option<&'a Entry> {
         match *self {
             Target::CardRow(n, r) => ui.layout.as_ref()?.nodes.get(n)?.files.get(r),
-            Target::PanelRow(r) => ui.panel.as_ref()?.files.get(r).filter(|e| !e.is_dir),
-            Target::SearchRow(1, r) => ui.search.as_ref()?.res.files.get(r).map(|h| &h.entry),
+            Target::PanelRow(r) => ui.panel.as_ref()?.files.get(r),
+            Target::SearchRow(0, r) => ui.search.as_ref()?.res.folders.get(r).map(|h| &h.entry),
+            Target::SearchRow(_, r) => ui.search.as_ref()?.res.files.get(r).map(|h| &h.entry),
             Target::Sprout(n, k) => {
                 let node = ui.layout.as_ref()?.nodes.get(n)?;
-                ui.search.as_ref()?.res.groups.get(&node.path)?.hits.get(k).map(|h| &h.entry).filter(|e| !e.is_dir)
+                ui.search.as_ref()?.res.groups.get(&node.path)?.hits.get(k).map(|h| &h.entry)
             }
             _ => None,
         }
+    }
+    fn file<'a>(&self, ui: &'a Ui) -> Option<&'a Entry> {
+        self.entry(ui).filter(|e| !e.is_dir)
     }
 }
 
@@ -281,11 +287,21 @@ pub struct Transition {
     pub zoom_in: bool,
 }
 
+/// What the last left click did, to tell a double-click from two clicks.
+struct LastClick {
+    at: Instant,
+    pos: (f32, f32),
+    /// The file that was clicked. Kept, as lists can change between the clicks.
+    file: Option<Entry>,
+    /// It changed the view, so a second click would land on something else.
+    moved: bool,
+}
+
 pub enum Cmd {
     Nothing,
     Redraw,
     /// Open a path or URI with the desktop's default app, then quit.
-    OpenAndQuit(String),
+    OpenAndQuit(OsString),
     Quit,
 }
 
@@ -314,7 +330,9 @@ pub struct Ui {
     pub crumb_rect: Rect,
     pub hover: Option<Target>,
     pub pointer: (f32, f32),
-    last_click: Option<(Target, Instant, (f32, f32))>,
+    last_click: Option<LastClick>,
+    /// When the scanner last started afresh.
+    scanned: Instant,
     pub dim: f32,
     /// Darkest point of the soft halo behind everything drawn.
     pub halo: f32,
@@ -358,6 +376,7 @@ impl Ui {
             hover: None,
             pointer: (-1.0, -1.0),
             last_click: None,
+            scanned: Instant::now(),
             dim,
             halo: 0.62,
             theme: crate::theme::Theme::load(None),
@@ -385,6 +404,12 @@ impl Ui {
 
     fn rebuild(&mut self, now: Instant, animate: bool) {
         let t = Instant::now();
+        // Listings are only kept briefly, so files added or removed while the
+        // explorer is up show when you move around.
+        if t.duration_since(self.scanned) > Duration::from_secs(3) {
+            self.scanner = Scanner::default();
+            self.scanned = t;
+        }
         let l = layout::build(&self.scanner, &self.root, &self.params());
         self.build_ms = t.elapsed().as_secs_f32() * 1000.0;
         let old = self.layout.replace(l);
@@ -491,6 +516,8 @@ impl Ui {
     fn recalc(&mut self, now: Instant, typed: bool) {
         let root = self.root.clone();
         if let Some(s) = self.search.as_mut() {
+            // More matches may arrive while the boxes are open: stay on the chosen one.
+            let chosen = (s.open && !typed).then(|| if s.sel.0 == 0 { s.res.folders.get(s.sel.1) } else { s.res.files.get(s.sel.1) }.map(|h| h.entry.path.clone())).flatten();
             s.seen = s.index.len();
             s.res = search::query(&s.index, &root, &s.query);
             s.last_calc = now;
@@ -503,6 +530,12 @@ impl Ui {
             // Until the boxes are open nothing is chosen yet: start on the first file.
             if !s.open {
                 s.sel = (1, 0);
+            }
+            if let Some(p) = chosen {
+                let list = if s.sel.0 == 0 { &s.res.folders } else { &s.res.files };
+                if let Some(i) = list.iter().position(|h| h.entry.path == p) {
+                    s.sel.1 = i;
+                }
             }
             let len = |c: usize| if c == 0 { s.res.folders.len() } else { s.res.files.len() };
             if len(s.sel.0) == 0 {
@@ -590,7 +623,7 @@ impl Ui {
         let boxes = Self::search_boxes_for(self.w, self.h);
         let view = boxes[c].h - SEARCH_HEAD - 8.0;
         let y = r as f32 * SEARCH_ROW;
-        s.scroll[c] = s.scroll[c].clamp((y + SEARCH_ROW - view).max(0.0), y);
+        s.scroll[c] = s.scroll[c].max(y + SEARCH_ROW - view).min(y);
         Cmd::Redraw
     }
 
@@ -976,16 +1009,23 @@ impl Ui {
         // A second click on the same spot opens the file, even if the first
         // click's preview has popped up underneath the pointer.
         if button == BTN_LEFT {
-            if let Some((t, at, pos)) = self.last_click.take() {
-                let near = (pos.0 - x).abs() < 10.0 && (pos.1 - y).abs() < 10.0;
-                if near && now.duration_since(at) < DOUBLE_CLICK {
-                    if let Some(e) = t.file(self) {
-                        return Cmd::OpenAndQuit(e.path.to_string_lossy().into_owned());
+            if let Some(c) = self.last_click.take() {
+                let near = (c.pos.0 - x).abs() < 10.0 && (c.pos.1 - y).abs() < 10.0;
+                if near && now.duration_since(c.at) < DOUBLE_CLICK {
+                    if let Some(e) = c.file {
+                        return Cmd::OpenAndQuit(e.path.into_os_string());
+                    }
+                    // Double-clicking a folder goes into it once; the second
+                    // click must not hit whatever is there now, or close us.
+                    if c.moved {
+                        return Cmd::Nothing;
                     }
                 }
             }
             if let Some(t) = &target {
-                self.last_click = Some((t.clone(), now, (x, y)));
+                let file = t.file(self).cloned();
+                let moved = file.is_none() && (matches!(t, Target::Node(_) | Target::CardMore(_) | Target::Crumb(_)) || t.entry(self).is_some());
+                self.last_click = Some(LastClick { at: now, pos: (x, y), file, moved });
             }
         }
 
@@ -994,11 +1034,11 @@ impl Ui {
             let dir = match &target {
                 Some(Target::Node(i)) => self.layout.as_ref().map(|l| l.nodes[*i].path.clone()),
                 Some(Target::CardMore(i)) => self.layout.as_ref().map(|l| l.nodes[*i].path.clone()),
-                Some(t) => t.file(self).and_then(|e| e.path.parent().map(Path::to_path_buf)),
+                Some(t) => t.entry(self).and_then(|e| if e.is_dir { Some(e.path.clone()) } else { e.path.parent().map(Path::to_path_buf) }),
                 None => None,
             };
             return match dir {
-                Some(d) => Cmd::OpenAndQuit(d.to_string_lossy().into_owned()),
+                Some(d) => Cmd::OpenAndQuit(d.into_os_string()),
                 None => Cmd::Nothing,
             };
         }
@@ -1117,11 +1157,11 @@ impl Ui {
                 Cmd::Redraw
             }
             Some(Target::PreviewOpen) => match &self.preview {
-                Some(p) => Cmd::OpenAndQuit(p.entry.path.to_string_lossy().into_owned()),
+                Some(p) => Cmd::OpenAndQuit(p.entry.path.clone().into()),
                 None => Cmd::Nothing,
             },
             Some(Target::PreviewFolder) => match self.preview.as_ref().and_then(|p| p.entry.path.parent()) {
-                Some(d) => Cmd::OpenAndQuit(d.to_string_lossy().into_owned()),
+                Some(d) => Cmd::OpenAndQuit(d.into()),
                 None => Cmd::Nothing,
             },
             Some(Target::PanelBody) | Some(Target::PreviewBody) => {
@@ -1170,7 +1210,7 @@ impl Ui {
 
     pub fn key_enter(&mut self, now: Instant) -> Cmd {
         if let Some(p) = self.preview.as_ref().filter(|p| !p.closing) {
-            return Cmd::OpenAndQuit(p.entry.path.to_string_lossy().into_owned());
+            return Cmd::OpenAndQuit(p.entry.path.clone().into());
         }
         // In a filtered file list, Enter takes the only file left.
         if let Some(p) = self.panel.as_ref().filter(|p| !p.closing && !p.filter.is_empty() && p.files.len() == 1) {
@@ -1179,7 +1219,7 @@ impl Ui {
                 self.navigate(e.path, now, true);
                 return Cmd::Redraw;
             }
-            return Cmd::OpenAndQuit(e.path.to_string_lossy().into_owned());
+            return Cmd::OpenAndQuit(e.path.clone().into());
         }
         // A typed path ("/tmp", "~/projects") goes straight there.
         if let Some(dir) = self.search.as_ref().and_then(|s| typed_dir(&s.query)) {
@@ -1191,7 +1231,7 @@ impl Ui {
             return Cmd::Nothing;
         }
         // One match: take it. Otherwise the first Enter lists them, the second picks.
-        let pick = if s.res.total == 1 {
+        let pick = if s.res.total == 1 && s.index.done() && s.seen == s.index.len() {
             s.res.folders.first().or(s.res.files.first())
         } else if s.open {
             if s.sel.0 == 0 { s.res.folders.get(s.sel.1) } else { s.res.files.get(s.sel.1) }
@@ -1205,7 +1245,7 @@ impl Ui {
                 self.navigate(e.path, now, true);
                 Cmd::Redraw
             }
-            Some(e) => Cmd::OpenAndQuit(e.path.to_string_lossy().into_owned()),
+            Some(e) => Cmd::OpenAndQuit(e.path.clone().into()),
             None => Cmd::Nothing,
         }
     }
@@ -1219,11 +1259,11 @@ impl Ui {
                 let p = self.places[i].clone();
                 match p.path {
                     Some(path) if path.is_dir() => self.navigate(path, now, true),
-                    _ => return Cmd::OpenAndQuit(p.uri),
+                    _ => return Cmd::OpenAndQuit(p.uri.into()),
                 }
             }
             DockAction::Hidden => self.toggle_hidden(now),
-            DockAction::OpenInFiles => return Cmd::OpenAndQuit(self.root.to_string_lossy().into_owned()),
+            DockAction::OpenInFiles => return Cmd::OpenAndQuit(self.root.clone().into()),
             DockAction::Close => return Cmd::Quit,
         }
         Cmd::Redraw
@@ -1305,7 +1345,11 @@ impl Ui {
                     NodeKind::MoreDirs(k) => Some(format!("{k} more folders in {} — click to list them", n.path.display())),
                     _ => {
                         let mut s = n.name.clone();
-                        s.push_str(&format!("  ·  {} folders, {} files", n.dir_total, n.file_total));
+                        if n.listing.as_ref().is_some_and(|l| l.error.is_some()) {
+                            s.push_str("  ·  cannot be read");
+                        } else {
+                            s.push_str(&format!("  ·  {} folders, {} files", n.dir_total, n.file_total));
+                        }
                         if let Some(e) = &n.entry {
                             s.push_str(&format!("  ·  modified {}", rel_time(now, e.mtime)));
                         }
