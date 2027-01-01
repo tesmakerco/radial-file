@@ -1,0 +1,4 @@
+/target
+
+# Local preview screenshots can show personal folders.
+.preview-check/

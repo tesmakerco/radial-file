@@ -1,0 +1,30 @@
+[package]
+name = "radial-file"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/tesmakerco/radial-file"
+description = "A transparent, full-screen radial file explorer overlay for Wayland (wlr-layer-shell)"
+
+[[bin]]
+name = "radial-file"
+path = "src/main.rs"
+
+[dependencies]
+smithay-client-toolkit = "0.19"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+tiny-skia = "0.11"
+fontdb = "0.23"
+ttf-parser = "0.25"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+png = "0.17"
+md-5 = "0.10"
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true
+panic = "abort"
